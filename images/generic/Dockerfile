@@ -37,6 +37,8 @@ ENV HOME=/home/agent \
     npm_config_store_dir=/state/pnpm \
     YARN_CACHE_FOLDER=/state/yarn \
     PRE_COMMIT_HOME=/state/pre-commit \
+    PUPPETEER_SKIP_DOWNLOAD=1 \
+    PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium \
     LC_ALL=C.UTF-8 \
     LANG=C.UTF-8
 RUN mkdir -p /home/agent /state && chmod 1777 /home/agent /state
