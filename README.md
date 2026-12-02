@@ -97,7 +97,7 @@ The tool sets mounts, privileges, networks and published ports itself and ignore
 
 ## Generic target
 
-A repo whose default branch has no `docker-compose.yml`, or one with no `x-agent` service, runs in this repo's `generic` target (`ghcr.io/learningequality/agent-containers/generic:default`). Its image carries Volta (Node 20, pnpm, yarn), uv with CPython 3.10 as `python3`, prek, a C toolchain, git, git-lfs, ffmpeg, poppler, pandoc, ripgrep, fd and Playwright's Chromium as `chromium`. Volta and uv fetch the versions your repo pins on first use. Its hosts are this repo's [`docker-compose.yml`](docker-compose.yml); change them by PR here.
+A repo whose default branch has no `docker-compose.yml`, or one with no `x-agent` service, runs in this repo's `generic` target (`ghcr.io/learningequality/agent-containers/generic:default`). Its image carries Volta (Node 20, pnpm, yarn), uv with CPython 3.10 as `python3`, prek, a C toolchain, git, git-lfs, ffmpeg, poppler, pandoc, ripgrep, fd and Playwright's Chromium as `chromium`, which Puppeteer uses instead of downloading its own. Volta and uv fetch the versions your repo pins on first use. Its hosts are this repo's [`docker-compose.yml`](docker-compose.yml); change them by PR here.
 
 Only a 404 for your compose file falls back to `generic`; any other failure to read it is an error.
 

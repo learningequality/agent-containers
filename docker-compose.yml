@@ -10,6 +10,7 @@ services:
         - registry.yarnpkg.com
         - nodejs.org
         - github.com
+        - codeload.github.com
         - objects.githubusercontent.com
         - release-assets.githubusercontent.com
       state: /state
