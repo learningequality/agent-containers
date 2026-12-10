@@ -16,7 +16,7 @@ jobs:
         python: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
       - run: uv run --group dev ruff check .
@@ -31,7 +31,7 @@ jobs:
         runtime: [podman, docker]
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - name: Check the runtime answers
         run: ${{ matrix.runtime }} info
       - name: Live tests
