@@ -15,6 +15,7 @@ from agent_containers.broker import CANCEL
 from agent_containers.broker import EXIT_CANCELLED
 from agent_containers.broker import REQUESTS
 from agent_containers.broker import RESULTS
+from agent_containers.broker import remove_result
 from agent_containers.errors import EXIT_TOOL_ERROR
 from agent_containers.layout import IGNORE_ALL
 
@@ -102,6 +103,7 @@ def request(
     finally:
         for fd in fds.values():
             os.close(fd)
+        remove_result(worktree, request_id)
 
 
 def _exit_code(result: Path) -> int | None:

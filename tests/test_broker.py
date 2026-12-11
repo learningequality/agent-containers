@@ -119,6 +119,53 @@ def test_the_client_streams_output_and_exits_with_the_commands_code(made, tmp_pa
     assert instances["web"].calls == [("up",), ("run", ["make", "test", "3"], "sub/dir")]
 
 
+def test_the_client_removes_its_result_once_read(made, tmp_path):
+    broker, _ = made
+    pump = threading.Thread(target=lambda: [broker.poll_once() or time.sleep(0.05) for _ in range(60)], daemon=True)
+    pump.start()
+
+    assert client.request(tmp_path, "run", "web", ["make", "test"], "", out=io.BytesIO(), err=io.BytesIO()) == 0
+
+    assert list(_dir(tmp_path, "results").iterdir()) == []
+
+
+def test_the_client_removes_its_result_when_the_broker_goes(made, tmp_path):
+    broker, instances = made
+    pump = threading.Thread(target=lambda: [broker.poll_once() or time.sleep(0.05) for _ in range(10)], daemon=True)
+    pump.start()
+    threading.Timer(1.0, broker.close).start()
+
+    try:
+        code = client.request(tmp_path, "run", "web", ["block"], "", out=io.BytesIO(), err=io.BytesIO())
+    finally:
+        instances["web"].killed.set()
+
+    assert code == EXIT_TOOL_ERROR
+    assert list(_dir(tmp_path, "results").iterdir()) == []
+
+
+def test_a_starting_broker_removes_every_result_without_following_links(tmp_path):
+    results = _dir(tmp_path, "results")
+    results.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept").write_text("kept")
+    for request_id in ("old", "linked-file"):
+        (results / request_id).mkdir()
+        for name in ("exit", "stdout", "stderr"):
+            (results / request_id / name).write_text("0\n")
+    (results / "linked-file" / "stdout").unlink()
+    (results / "linked-file" / "stdout").symlink_to(outside / "kept")
+    (results / "linked-dir").symlink_to(outside)
+
+    made = brokers.Broker(tmp_path, None, "test", None, factory=FakeInstance, targets=("web",))
+    made.start()
+    made.close()
+
+    assert list(results.iterdir()) == []
+    assert [(p.name, p.read_text()) for p in outside.iterdir()] == [("kept", "kept")]
+
+
 def test_the_client_prints_serve_urls(made, tmp_path):
     broker, _ = made
     out, err = io.BytesIO(), io.BytesIO()

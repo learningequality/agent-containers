@@ -132,6 +132,37 @@ def _claim(requests: int, results: int, request_id: str) -> int | None:
     return result
 
 
+def _discard(results: int, name: str) -> None:
+    try:
+        result = os.open(name, _DIR_FLAGS, dir_fd=results)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(name, dir_fd=results)
+        return
+    try:
+        for entry in os.listdir(result):
+            with contextlib.suppress(OSError):
+                os.unlink(entry, dir_fd=result)
+    finally:
+        os.close(result)
+    with contextlib.suppress(OSError):
+        os.rmdir(name, dir_fd=results)
+
+
+def remove_result(worktree: Path, request_id: str) -> None:
+    descriptors: list[int] = []
+    try:
+        descriptors.append(os.open(worktree, os.O_RDONLY | os.O_DIRECTORY))
+        for name in (STATE_DIR, BROKER, RESULTS):
+            descriptors.append(_open_dir(descriptors[-1], name, create=False))
+        _discard(descriptors[-1], request_id)
+    except OSError:
+        return
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+
+
 def _refuse(result: int, message: str) -> None:
     try:
         os.close(_write_new(result, "stdout"))
@@ -212,8 +243,13 @@ class Broker:
         try:
             _replace(state, ".gitignore", IGNORE_ALL.encode())
             self._broker_fd = _open_dir(state, BROKER, create=True)
-            for name in (REQUESTS, RESULTS):
-                os.close(_open_dir(self._broker_fd, name, create=True))
+            os.close(_open_dir(self._broker_fd, REQUESTS, create=True))
+            results = _open_dir(self._broker_fd, RESULTS, create=True)
+            try:
+                for name in os.listdir(results):
+                    _discard(results, name)
+            finally:
+                os.close(results)
         except OSError as exc:
             raise ToolError(f"{self.worktree / BROKER_DIR} is not a directory the broker may use: {exc}") from exc
         finally:
