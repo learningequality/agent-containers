@@ -72,6 +72,37 @@ def test_plain_http_is_forwarded_with_an_origin_form_path(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "headers",
+    [
+        b"",
+        b"Host: evil.example\r\n",
+        b"host : evil.example\r\n",
+        b"Host: pypi.org\r\nHOST: evil.example\r\n",
+    ],
+)
+def test_the_forwarded_host_is_the_one_the_policy_checked(monkeypatch, headers):
+    _, _, seen = _exchange(
+        POLICY,
+        b"GET http://user@pypi.org/ HTTP/1.1\r\n" + headers + b"Accept: */*\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\n\r\n",
+        monkeypatch=monkeypatch,
+    )
+    lines = seen.split(b"\r\n")
+    assert [line for line in lines if line.lower().startswith(b"host")] == [b"Host: pypi.org"]
+    assert b"Accept: */*" in lines
+
+
+@pytest.mark.parametrize(
+    "header", [b"X: a\nHost: evil.example", b"X: a\rHost: evil.example", b"X: a\r\n Host: evil.example"]
+)
+def test_a_header_line_servers_may_read_differently_is_refused(monkeypatch, header):
+    request = b"GET http://pypi.org/ HTTP/1.1\r\n" + header + b"\r\n\r\n"
+    reply, dialled, _ = _exchange(POLICY, request, monkeypatch=monkeypatch)
+    assert reply.startswith(b"HTTP/1.1 400")
+    assert dialled == []
+
+
+@pytest.mark.parametrize(
     "request_line",
     [
         b"CONNECT evil.example:443 HTTP/1.1",
