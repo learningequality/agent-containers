@@ -439,3 +439,106 @@ def test_reap_skips_a_worktree_whose_parent_is_also_missing(tmp_path):
 
     assert instance.reap(listed, "ns") == ["deleted"]
     assert listed.removed == ["deleted"]
+
+
+class _Gatewayed(_Claiming):
+    def __init__(self):
+        super().__init__()
+        self.containers = {}
+        self.started = []
+
+    def labelled(self, kind, labels):
+        if kind != "container":
+            return []
+        return [c for c in self.containers.values() if labels.items() <= c.labels.items()]
+
+    def _add(self, name, labels):
+        self.containers[name] = runtime.Resource(name, labels, "running")
+
+    def start_gateway(self, spec, addresses):
+        self.started.append(("gateway", bool(spec.allowed_hosts)))
+        self._add(spec.names.gateway, spec.labels("gateway"))
+
+    def replace_gateway(self, spec):
+        self.start_gateway(spec, None)
+
+    def start_target(self, spec, addresses):
+        self.started.append(("target", bool(spec.allowed_hosts)))
+        self._add(spec.names.container(spec.target.name), spec.labels("target"))
+
+    def remove(self, labels, *, volumes):
+        self.containers.clear()
+
+
+HOSTED = "services:\n  app:\n    build: .\n    x-agent: {hosts: [pypi.org]}\n"
+
+
+def _hosted(tmp_path, monkeypatch, rt):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    return instance.Instance(rt, instance.make_spec(rt, parse(HOSTED), "app", tmp_path, "img", host_ports={}))
+
+
+def test_closing_egress_replaces_the_gateway_once_and_keeps_the_target(tmp_path, monkeypatch):
+    rt = _Gatewayed()
+    inst = _hosted(tmp_path, monkeypatch, rt)
+    inst.up()
+    inst.close_egress()
+    inst.close_egress()
+    inst.up()
+    assert rt.started == [("gateway", True), ("target", True), ("gateway", False)]
+
+
+def test_a_target_that_died_with_egress_closed_is_recreated_closed(tmp_path, monkeypatch):
+    rt = _Gatewayed()
+    first = _hosted(tmp_path, monkeypatch, rt)
+    first.up()
+    first.close_egress()
+    rt.containers[first.container] = runtime.Resource(first.container, first.spec.labels("target"), "exited")
+    rt.started.clear()
+
+    _hosted(tmp_path, monkeypatch, rt).up()
+
+    assert rt.started == [("gateway", False), ("target", False)]
+
+
+def test_a_failed_restart_without_egress_does_not_open_the_next_one(tmp_path, monkeypatch):
+    rt = _Gatewayed()
+    first = _hosted(tmp_path, monkeypatch, rt)
+    first.up()
+    first.close_egress()
+    del rt.containers[first.container]
+    with monkeypatch.context() as broken:
+        broken.setattr(rt, "start_target", _FailingTarget.start_target.__get__(rt))
+        with pytest.raises(ToolError, match="target broke"):
+            _hosted(tmp_path, monkeypatch, rt).up()
+    rt.started.clear()
+
+    _hosted(tmp_path, monkeypatch, rt).up()
+
+    assert rt.started == [("gateway", False), ("target", False)]
+
+
+def test_a_stopped_instance_keeps_egress_closed_until_fresh_or_a_new_one(tmp_path, monkeypatch):
+    rt = _Gatewayed()
+    inst = _hosted(tmp_path, monkeypatch, rt)
+    inst.up()
+    inst.close_egress()
+    inst.stop()
+    rt.started.clear()
+
+    inst.up()
+    inst.up(fresh=True)
+    inst.close_egress()
+    inst.stop()
+    _hosted(tmp_path, monkeypatch, rt).up()
+
+    assert [egress for role, egress in rt.started if role == "gateway"] == [False, True, False, True]
+
+
+def test_status_says_when_a_target_has_no_egress(tmp_path, monkeypatch):
+    rt = _Gatewayed()
+    inst = _hosted(tmp_path, monkeypatch, rt)
+    inst.up()
+    assert "no egress" not in "\n".join(instance.status_lines(inst.status()))
+    inst.close_egress()
+    assert "no egress" in "\n".join(instance.status_lines(inst.status()))

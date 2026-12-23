@@ -14,9 +14,15 @@ class FakeInstance:
         self.target = target
         self.calls = []
         self.killed = threading.Event()
+        self.egress = True
+        self.seen_egress = []
+
+    def close_egress(self):
+        self.egress = False
 
     def run(self, argv, *, cwd="", stdout=None, stderr=None, group=None, ensure=True):
         self.calls.append(("run", argv, cwd))
+        self.seen_egress.append(("run", self.egress))
         if argv == ["block"]:
             self.killed.wait(10)
             return 143
@@ -26,6 +32,7 @@ class FakeInstance:
 
     def up(self):
         self.calls.append(("up",))
+        self.seen_egress.append(("up", self.egress))
 
     def kill(self, group):
         self.calls.append(("kill", group))
@@ -33,6 +40,7 @@ class FakeInstance:
 
     def serve(self):
         self.calls.append(("serve",))
+        self.seen_egress.append(("serve", self.egress))
         return Served(urls={8000: "http://127.0.0.1:30000"}, log=".agent-containers/web/serve.log")
 
     def stop(self, *, purge=False):

@@ -89,6 +89,11 @@ def _parser() -> argparse.ArgumentParser:
 
     run = commands.add_parser("run", help="run a command in a target: run [<target>] -- <command…>")
     instance_options(run)
+    run.add_argument(
+        "--no-egress",
+        action="store_true",
+        help="cut the target off from the network first; it stays cut off until stop or --fresh",
+    )
     serve = commands.add_parser("serve", help="start a target's serve command and print its URLs")
     instance_options(serve)
     stop = commands.add_parser("stop", help="stop this worktree's containers")
@@ -151,6 +156,9 @@ def _dispatch(args: argparse.Namespace, command: list[str]) -> int:
         instance = _instance(args, worktree, runtime)
         if args.fresh:
             instance.up(fresh=True)
+        if args.no_egress:
+            instance.up()
+            instance.close_egress()
         return instance.run(command, cwd=cwd, tty=sys.stdin.isatty())
     if args.command == "serve":
         instance = _instance(args, worktree, runtime)
@@ -189,6 +197,7 @@ def _through_broker(args: argparse.Namespace, worktree: Path, cwd: str, command:
         cwd,
         out=sys.stdout.buffer,
         err=sys.stderr.buffer,
+        no_egress=getattr(args, "no_egress", False),
     )
 
 

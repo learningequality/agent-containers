@@ -144,9 +144,17 @@ def _target(head: bytes) -> tuple[str, int, bytes | None]:
     if parts.scheme != "http" or not parts.hostname:
         raise ValueError(f"{method} {uri} is not an absolute http URI")
     path = urllib.parse.urlunsplit(("", "", parts.path or "/", parts.query, ""))
-    kept = [header for header in headers if not header.lower().startswith((b"proxy-", b"connection:"))]
-    forward = b"\r\n".join([f"{method} {path} {version}".encode("latin-1"), *kept, b"Connection: close"]) + b"\r\n\r\n"
-    return parts.hostname, parts.port or 80, forward
+    if any(b"\r" in header or b"\n" in header or header.startswith((b" ", b"\t")) for header in headers):
+        raise ValueError("a header holds a bare line break or is folded")
+    kept = [header for header in headers if not _replaced(header.partition(b":")[0].strip().lower())]
+    port = parts.port or 80
+    authority = parts.hostname if port == 80 else f"{parts.hostname}:{port}"
+    lines = [f"{method} {path} {version}".encode("latin-1"), f"Host: {authority}".encode("latin-1"), *kept]
+    return parts.hostname, port, b"\r\n".join([*lines, b"Connection: close"]) + b"\r\n\r\n"
+
+
+def _replaced(name: bytes) -> bool:
+    return name in (b"host", b"connection") or name.startswith(b"proxy-")
 
 
 def _pipe(src: socket.socket, dst: socket.socket) -> None:

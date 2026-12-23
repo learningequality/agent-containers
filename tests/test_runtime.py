@@ -1,3 +1,4 @@
+import dataclasses
 import ipaddress
 import os
 import subprocess
@@ -535,3 +536,22 @@ def test_global_ipv6_networks_widen_to_the_site():
     site = ipaddress.ip_network("2a01:4f8:1234:5600::/56")
     assert runtime._site(ipaddress.ip_network("2a01:4f8:1234:5678::/64")) == site
     assert runtime._site(ipaddress.ip_network("10.0.0.0/24")) == ipaddress.ip_network("10.0.0.0/24")
+
+
+def test_a_gateway_without_egress_allows_no_host_and_keeps_every_port(tmp_path):
+    rt = runtime.Runtime("podman")
+    spec = _spec(tmp_path)
+    closed = dataclasses.replace(spec, egress=False)
+    before, after = (rt.gateway_args(s, _addresses(s)) for s in (spec, closed))
+    assert _values(before, "--allow") and _values(after, "--allow") == []
+    for flag in ("--publish", "--forward", "--proxy"):
+        assert _values(after, flag) == _values(before, flag)
+
+
+def test_a_gateway_that_cannot_be_removed_is_an_error(tmp_path, monkeypatch):
+    rt = runtime.Runtime("podman")
+    recorded = _Recorded()
+    monkeypatch.setattr(rt, "run", recorded)
+    with pytest.raises(runtime.ToolError, match="gateway"):
+        rt.replace_gateway(_spec(tmp_path))
+    assert [call for call in recorded.calls if call[0] in ("create", "start")] == []

@@ -27,6 +27,7 @@ Run from anywhere inside your repo's worktree:
 ```bash
 agent-containers run -- make test             # the repo's only target
 agent-containers run web -- pnpm test-jest    # a named target
+agent-containers run --no-egress -- make test # cut off from the network, sidecars aside
 agent-containers serve web                    # start `serve`, print its URLs and log path
 agent-containers status                       # this worktree's containers
 agent-containers stop [web] [--purge]         # stop; --purge also drops volumes but `cache`
@@ -42,6 +43,15 @@ agent-containers reap                         # remove instances whose worktree 
 - `AGENT_CONTAINERS_NAMESPACE` separates one set of instances from another (default `default`).
 
 - Run git on the host, never through the tool: the container mounts your git directory read-only, so `git add`, `commit` and `stash` fail inside it.
+
+### `--no-egress`
+
+For code you don't trust: install its dependencies with `run`, then test it with `run --no-egress`. The target reaches none of its `hosts`, and connections already open are cut. Sidecars, published ports and what you installed stay.
+
+- It lasts: later `run` and `serve` commands have no egress either, until `stop` or `run --fresh`. `status` shows `no egress`.
+- Through the service it covers every target in the worktree, and `stop` does not lift it, because code in the container can queue commands itself. It lasts until the service restarts.
+- A target first started after that has no egress for its entrypoint's installs, so start every target you need first.
+- Entrypoints and installs run with egress, so a malicious install script can still use `hosts`.
 
 ### Sandboxed agents
 
