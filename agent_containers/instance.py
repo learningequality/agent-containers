@@ -34,6 +34,7 @@ from agent_containers.runtime import DEFAULT_WORKDIR
 from agent_containers.runtime import LABEL_CACHE
 from agent_containers.runtime import LABEL_INSTANCE
 from agent_containers.runtime import LABEL_NAMESPACE
+from agent_containers.runtime import LABEL_NO_EGRESS
 from agent_containers.runtime import LABEL_PORTS
 from agent_containers.runtime import LABEL_ROLE
 from agent_containers.runtime import LABEL_TARGET
@@ -85,6 +86,8 @@ def status_lines(containers: list[Resource]) -> list[str]:
         lines.append(f"{target}\t{c.labels.get(LABEL_ROLE, '?')}\t{c.state}\t{c.name}")
         if c.labels.get(LABEL_CACHE):
             lines.append(f"{target}\tcache\tvolume\t{c.labels[LABEL_CACHE]}")
+        if LABEL_NO_EGRESS in c.labels:
+            lines.append(f"{target}\tnetwork\tno egress\t{c.name}")
     return lines
 
 
@@ -248,11 +251,14 @@ class Instance:
 
     def up(self, *, fresh: bool = False) -> None:
         with self._lock():
-            if not self.spec.ports_given:
-                running = _running_ports(self.runtime, self.spec.names, self.spec.target.ports)
-                if running:
-                    self.spec = dataclasses.replace(self.spec, host_ports=running)
+            self._adopt_running_ports()
+            gateway = self._gateway()
+            if fresh:
+                self.spec = dataclasses.replace(self.spec, egress=True)
+            elif gateway is not None and LABEL_NO_EGRESS in gateway.labels:
+                self.spec = dataclasses.replace(self.spec, egress=False)
             if not fresh and self._reusable():
+                self._enforce_no_egress()
                 return
             self.runtime.remove(self.labels, volumes=False)
             created = self._ensure_volumes()
@@ -270,9 +276,37 @@ class Instance:
                 self.runtime.start_target(self.spec, addresses)
                 self._wait_target()
             except BaseException:
-                self.runtime.remove(self.labels, volumes=False)
+                if self.spec.egress:
+                    self.runtime.remove(self.labels, volumes=False)
                 self.runtime.remove_volumes(created)
                 raise
+
+    def close_egress(self) -> None:
+        with self._lock():
+            self._adopt_running_ports()
+            self.spec = dataclasses.replace(self.spec, egress=False)
+            self._enforce_no_egress()
+
+    def _enforce_no_egress(self) -> None:
+        if self.spec.egress:
+            return
+        gateway = self._gateway()
+        gateway_runs = gateway is not None and gateway.state == "running"
+        if gateway_runs and LABEL_NO_EGRESS in gateway.labels:
+            return
+        if gateway_runs or self._reusable():
+            self.runtime.replace_gateway(self.spec)
+
+    def _gateway(self) -> Resource | None:
+        found = self.runtime.labelled("container", {**self.labels, LABEL_ROLE: "gateway"})
+        return found[0] if found else None
+
+    def _adopt_running_ports(self) -> None:
+        if self.spec.ports_given:
+            return
+        running = _running_ports(self.runtime, self.spec.names, self.spec.target.ports)
+        if running:
+            self.spec = dataclasses.replace(self.spec, host_ports=running)
 
     def run(
         self,

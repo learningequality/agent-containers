@@ -12,6 +12,7 @@ from agent_containers import broker as brokers
 from agent_containers import client
 from agent_containers.declaration import parse
 from agent_containers.errors import EXIT_TOOL_ERROR
+from agent_containers.errors import ToolError
 
 
 @pytest.fixture
@@ -318,3 +319,66 @@ def test_ctrl_c_before_pickup_withdraws_the_request_as_a_cancel(tmp_path):
 
     assert (code, time.monotonic() - started < 3) == (brokers.EXIT_CANCELLED, True)
     assert list(_dir(tmp_path, "requests").iterdir()) == []
+
+
+def _ask(broker, tmp_path, request_id, command="run", target="web", **fields):
+    argv = ["true"] if command == "run" else []
+    _submit(tmp_path, request_id, {"command": command, "target": target, "argv": argv, "cwd": "", **fields})
+    broker.poll_once()
+    return _exit(tmp_path, request_id)
+
+
+def test_a_no_egress_run_starts_its_target_open_and_runs_closed(made, tmp_path):
+    broker, instances = made
+    assert _ask(broker, tmp_path, "r1", no_egress=True) == 0
+    seen = instances["web"].seen_egress
+    assert (seen[0], seen[-1]) == (("up", True), ("run", False))
+
+
+def test_nothing_queued_after_a_no_egress_run_gets_egress_back(made, tmp_path):
+    broker, instances = made
+    assert _ask(broker, tmp_path, "before", target="android") == 0
+    assert _ask(broker, tmp_path, "r1", no_egress=True) == 0
+    for inst in instances.values():
+        inst.seen_egress.clear()
+
+    assert _ask(broker, tmp_path, "stop", "stop") == 0
+    assert _ask(broker, tmp_path, "again") == 0
+    assert _ask(broker, tmp_path, "serve", "serve") == 0
+    assert _ask(broker, tmp_path, "other", target="android") == 0
+
+    assert {egress for inst in instances.values() for _, egress in inst.seen_egress} == {False}
+
+
+def test_a_target_first_used_after_a_no_egress_run_starts_closed(made, tmp_path):
+    broker, instances = made
+    assert _ask(broker, tmp_path, "r1", no_egress=True) == 0
+    assert _ask(broker, tmp_path, "r2", target="android", no_egress=True) == 0
+    assert {egress for _, egress in instances["android"].seen_egress} == {False}
+
+
+def test_a_no_egress_run_whose_egress_stays_open_never_runs(made, tmp_path, monkeypatch):
+    broker, instances = made
+
+    def fail(self):
+        raise ToolError("gateway stuck")
+
+    monkeypatch.setattr(FakeInstance, "close_egress", fail)
+    assert _ask(broker, tmp_path, "r1", no_egress=True) == EXIT_TOOL_ERROR
+    assert [call for call in instances["web"].calls if call[0] == "run"] == []
+
+
+@pytest.mark.parametrize(("command", "value"), [("run", "yes"), ("run", 1), ("serve", True)])
+def test_a_malformed_no_egress_is_refused(made, tmp_path, command, value):
+    broker, instances = made
+    assert _ask(broker, tmp_path, "r1", command, no_egress=value) == EXIT_TOOL_ERROR
+    assert instances == {}
+
+
+def test_the_client_asks_the_broker_for_no_egress(made, tmp_path):
+    broker, instances = made
+    pump = threading.Thread(target=lambda: [broker.poll_once() or time.sleep(0.05) for _ in range(60)], daemon=True)
+    pump.start()
+    sinks = {"out": io.BytesIO(), "err": io.BytesIO()}
+    assert client.request(tmp_path, "run", "web", ["true"], "", no_egress=True, **sinks) == 0
+    assert instances["web"].seen_egress[-1] == ("run", False)

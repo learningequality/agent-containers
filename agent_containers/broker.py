@@ -32,7 +32,7 @@ REQUEST = "request.json"
 CANCEL = ".cancel"
 REQUEST_LIMIT = 64 * 1024
 COMMANDS = ("run", "serve", "stop", "status")
-FIELDS = {"command", "target", "argv", "cwd"}
+FIELDS = {"command", "target", "argv", "cwd", "no_egress"}
 POLL_INTERVAL = 0.2
 EXIT_CANCELLED = 130
 HEARTBEAT_INTERVAL = 1.0
@@ -113,7 +113,16 @@ def validate(payload: Any, targets: tuple[str, ...]) -> dict[str, Any]:
         target = targets[0]
     if target not in targets:
         raise Refused(f"unknown target {target!r} (declared: {', '.join(targets)})")
-    return {"command": command, "target": target, "argv": argv, "cwd": "" if normal == "." else normal}
+    no_egress = payload.get("no_egress", False)
+    if not isinstance(no_egress, bool) or (no_egress and command != "run"):
+        raise Refused("no_egress must be true or false, and only run takes it")
+    return {
+        "command": command,
+        "target": target,
+        "argv": argv,
+        "cwd": "" if normal == "." else normal,
+        "no_egress": no_egress,
+    }
 
 
 def _claim(requests: int, results: int, request_id: str) -> int | None:
@@ -227,6 +236,8 @@ class Broker:
         self._running: dict[str, Any] = {}
         self._cancelled: set[str] = set()
         self._mutex = threading.Lock()
+        self._egress_closed = False
+        self._closing_egress = threading.Lock()
         self._closed = threading.Event()
         self._broker_fd: int | None = None
 
@@ -351,6 +362,8 @@ class Broker:
         try:
             instance = self._instance(request["target"])
             if request["command"] == "run":
+                if request["no_egress"]:
+                    self._close_egress(instance)
                 instance.up()
                 with self._mutex:
                     cancelled = request_id in self._cancelled
@@ -382,8 +395,23 @@ class Broker:
             creating = self._creating.setdefault(target, threading.Lock())
         with creating:
             if target not in self._instances:
-                self._instances[target] = self._factory(target)
+                made = self._factory(target)
+                with self._mutex:
+                    self._instances[target] = made
+                    egress_closed = self._egress_closed
+                if egress_closed:
+                    made.close_egress()
             return self._instances[target]
+
+    def _close_egress(self, instance: Any) -> None:
+        with self._closing_egress:
+            if not self._egress_closed:
+                instance.up()
+            with self._mutex:
+                self._egress_closed = True
+                known = list(self._instances.values())
+            for each in known:
+                each.close_egress()
 
     def _beat(self) -> None:
         if self._broker_fd is None:

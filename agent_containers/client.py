@@ -50,6 +50,7 @@ def request(
     *,
     out: BinaryIO,
     err: BinaryIO,
+    no_egress: bool = False,
 ) -> int:
     broker = worktree / BROKER_DIR
     (broker / REQUESTS).mkdir(parents=True, exist_ok=True)
@@ -57,7 +58,10 @@ def request(
     if not os.path.lexists(ignore):
         ignore.write_text(IGNORE_ALL)
     request_id = uuid.uuid4().hex
-    payload = json.dumps({"command": command, "target": target, "argv": argv, "cwd": cwd}).encode()
+    asked = {"command": command, "target": target, "argv": argv, "cwd": cwd}
+    if no_egress:
+        asked["no_egress"] = True
+    payload = json.dumps(asked).encode()
     temporary = broker / REQUESTS / f".{request_id}.tmp"
     queued = broker / REQUESTS / f"{request_id}.json"
     temporary.write_bytes(payload)

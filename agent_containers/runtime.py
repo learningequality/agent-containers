@@ -41,6 +41,7 @@ LABEL_TARGET = "agent-containers.target"
 LABEL_PORTS = "agent-containers.ports"
 LABEL_REPO = "agent-containers.repo"
 LABEL_CACHE = "agent-containers.cache"
+LABEL_NO_EGRESS = "agent-containers.no-egress"
 QUICK_TIMEOUT = 60
 SUBNET_ATTEMPTS = 20
 SUBNET_POOLS = tuple(ipaddress.IPv4Network(n) for n in ("10.128.0.0/9", "172.16.0.0/12", "192.168.0.0/16"))
@@ -108,6 +109,11 @@ class Spec:
     git_mounts: tuple[tuple[str, str], ...] = ()
     ports_given: bool = True
     repo: str = ""
+    egress: bool = True
+
+    @property
+    def allowed_hosts(self) -> tuple[str, ...]:
+        return tuple(self.target.hosts) if self.egress else ()
 
     def labels(self, role: str) -> dict[str, str]:
         labels = {
@@ -121,6 +127,8 @@ class Spec:
             labels[LABEL_PORTS] = json.dumps(dict(ports))
             if self.cache:
                 labels[LABEL_CACHE] = self.cache
+        if role == "gateway" and not self.egress:
+            labels[LABEL_NO_EGRESS] = "true"
         return labels
 
     @property
@@ -432,7 +440,7 @@ class Runtime:
     def gateway_args(self, spec: Spec, addresses: Addresses) -> list[str]:
         forwards = spec.forwards()
         publishes = [item for host, _, _ in forwards for item in ("--publish", f"127.0.0.1:{host}:{host}")]
-        allow = [item for host in spec.target.hosts for item in ("--allow", host)]
+        allow = [item for host in spec.allowed_hosts for item in ("--allow", host)]
         deny = [item for network in spec.denied for item in ("--deny", str(network))]
         forward = [
             item
@@ -581,6 +589,17 @@ class Runtime:
         logs = self.logs(spec.names.gateway)[-LOG_TAIL:]
         raise ToolError(f"gateway not ready after {GATEWAY_START_TIMEOUT}s: {logs}")
 
+    def replace_gateway(self, spec: Spec) -> None:
+        removed = self._remove_containers([spec.names.gateway])
+        if self.exists("container", spec.names.gateway):
+            raise ToolError(f"could not remove gateway {spec.names.gateway}: {removed.stderr.strip()[-LOG_TAIL:]}")
+        self.start_gateway(spec, layout(self._subnet(spec.names.network), spec))
+
+    def _subnet(self, network: str) -> str:
+        subnets = ".Subnets" if self.name == "podman" else ".IPAM.Config"
+        template = f"{{{{range {subnets}}}}}{{{{.Subnet}}}}{{{{end}}}}"
+        return self.run(["network", "inspect", "--format", template, network], what=f"inspect {network}").stdout.strip()
+
     def start_sidecar(self, spec: Spec, sidecar: Sidecar, addresses: Addresses) -> None:
         self.run(self.sidecar_args(spec, sidecar, addresses), what=f"start {sidecar.name}", timeout=600)
 
@@ -638,13 +657,16 @@ class Runtime:
     def remove(self, labels: dict[str, str], *, volumes: bool) -> None:
         containers = [resource.name for resource in self.labelled("container", labels)]
         if containers:
-            no_wait = ["-t", "0"] if self.name == "podman" else []
-            self.run(["rm", "-f", *no_wait, *containers], what="remove containers", check=False)
+            self._remove_containers(containers)
         networks = [resource.name for resource in self.labelled("network", labels)]
         if networks:
             self.run(["network", "rm", *networks], what="remove networks", check=False)
         if volumes:
             self.remove_volumes([resource.name for resource in self.labelled("volume", labels)])
+
+    def _remove_containers(self, names: list[str]) -> subprocess.CompletedProcess[str]:
+        no_wait = ["-t", "0"] if self.name == "podman" else []
+        return self.run(["rm", "-f", *no_wait, *names], what="remove containers", check=False)
 
     def remove_volumes(self, names: list[str]) -> None:
         if names:

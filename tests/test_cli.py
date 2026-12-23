@@ -87,3 +87,34 @@ def test_with_no_runtime_and_no_service_the_cli_names_the_install(tmp_path, monk
 def test_run_needs_a_command(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert cli.main(["run"]) == EXIT_TOOL_ERROR
+
+
+class _Ran:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: self.calls.append(name) or 0
+
+
+@pytest.mark.parametrize("flags", [["--no-egress"], ["--no-egress", "--fresh"]])
+def test_a_direct_no_egress_run_starts_the_target_then_closes_egress(tmp_path, monkeypatch, flags):
+    ran = _Ran()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "runtime_usable", lambda name: True)
+    monkeypatch.setattr(cli, "detect", lambda name: Runtime("podman"))
+    monkeypatch.setattr(cli, "prepare", lambda *args, **kwargs: ran)
+
+    assert cli.main(["run", *flags, "--", "true"]) == 0
+
+    assert ran.calls[-3:] == ["up", "close_egress", "run"]
+
+
+def test_a_brokered_no_egress_run_says_so(tmp_path, monkeypatch):
+    asked = {}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli.client, "broker_alive", lambda worktree: True)
+    monkeypatch.setattr(cli.client, "request", lambda *args, **kwargs: asked.update(kwargs) or 0)
+    monkeypatch.setattr(cli, "cancel_on_termination", lambda: None)
+    assert cli.main(["run", "--no-egress", "--", "true"]) == 0
+    assert asked.get("no_egress") is True

@@ -329,3 +329,50 @@ def test_a_target_starts_only_the_sidecars_it_depends_on(rt, test_image, namespa
     inst.up()
     started = rt.labelled("container", {runtime.LABEL_NAMESPACE: namespace, runtime.LABEL_ROLE: "sidecar"})
     assert [c.name for c in started] == [inst.spec.names.container("db")]
+
+
+FETCH = "import urllib.request; print(urllib.request.urlopen('https://pypi.org/simple/pip/', timeout=20).status)"
+REACH_DB = "import urllib.request; print(urllib.request.urlopen('http://db:5432/', timeout=5).status)"
+HELD_TUNNEL = """import os, pathlib, socket
+host, port = os.environ['HTTPS_PROXY'].removeprefix('http://').split(':')
+tunnel = socket.create_connection((host, int(port)))
+tunnel.sendall(b'CONNECT pypi.org:443 HTTP/1.1\\r\\n\\r\\n')
+assert b' 200 ' in tunnel.recv(4096)
+pathlib.Path('/tmp/tunnel').write_text('open')
+try:
+    tunnel.recv(1)
+except ConnectionError:
+    pass
+pathlib.Path('/tmp/tunnel').write_text('closed')
+"""
+HTTP_DB = f"""
+  db:
+    image: {runtime.GATEWAY_IMAGE}
+    command: ["python3", "-m", "http.server", "5432"]
+"""
+
+
+def _until(inst, argv, wanted):
+    deadline = time.monotonic() + 15
+    while (seen := _out(inst, *argv)[1].strip()) != wanted:
+        assert time.monotonic() < deadline, seen
+        time.sleep(0.5)
+
+
+def test_closing_egress_cuts_the_network_but_not_sidecars_ports_or_the_target(rt, test_image, namespace, tmp_path):
+    compose = _compose(db=HTTP_DB).replace("x-agent:", "x-agent:\n      hosts: [pypi.org]")
+    inst = _instance(rt, test_image, namespace, tmp_path / "wt", compose)
+    served = inst.serve()
+    installed = _out(inst, "cat", "/tmp/installed")
+    assert _out(inst, "python3", "-c", FETCH) == (0, "200\n")
+    rt.run(["exec", "-d", inst.container, "python3", "-c", HELD_TUNNEL], what="tunnel")
+    _until(inst, ["cat", "/tmp/tunnel"], "open")
+
+    inst.close_egress()
+
+    code, output = _out(inst, "python3", "-c", FETCH)
+    assert code != 0 and "403" in output
+    _until(inst, ["cat", "/tmp/tunnel"], "closed")
+    assert urllib.request.urlopen(served.urls[8000], timeout=10).status == 200
+    assert _out(inst, "python3", "-c", REACH_DB) == (0, "200\n")
+    assert _out(inst, "cat", "/tmp/installed") == installed
