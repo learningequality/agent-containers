@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_containers import images
+from agent_containers.dirs import open_dir
 from agent_containers.errors import EXIT_TOOL_ERROR
 from agent_containers.errors import ToolError
 from agent_containers.instance import prepare
@@ -37,18 +38,10 @@ POLL_INTERVAL = 0.2
 EXIT_CANCELLED = 130
 HEARTBEAT_INTERVAL = 1.0
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 class Refused(Exception):
     pass
-
-
-def _open_dir(parent: int, name: str, *, create: bool) -> int:
-    if create:
-        with contextlib.suppress(FileExistsError):
-            os.mkdir(name, 0o755, dir_fd=parent)
-    return os.open(name, _DIR_FLAGS, dir_fd=parent)
 
 
 def _write_new(directory: int, name: str, data: bytes = b"") -> int:
@@ -128,7 +121,7 @@ def validate(payload: Any, targets: tuple[str, ...]) -> dict[str, Any]:
 def _claim(requests: int, results: int, request_id: str) -> int | None:
     try:
         os.mkdir(request_id, 0o755, dir_fd=results)
-        result = os.open(request_id, _DIR_FLAGS, dir_fd=results)
+        result = open_dir(results, request_id, create=False)
     except OSError:
         return None
     try:
@@ -143,7 +136,7 @@ def _claim(requests: int, results: int, request_id: str) -> int | None:
 
 def _discard(results: int, name: str) -> None:
     try:
-        result = os.open(name, _DIR_FLAGS, dir_fd=results)
+        result = open_dir(results, name, create=False)
     except OSError:
         with contextlib.suppress(OSError):
             os.unlink(name, dir_fd=results)
@@ -163,7 +156,7 @@ def remove_result(worktree: Path, request_id: str) -> None:
     try:
         descriptors.append(os.open(worktree, os.O_RDONLY | os.O_DIRECTORY))
         for name in (STATE_DIR, BROKER, RESULTS):
-            descriptors.append(_open_dir(descriptors[-1], name, create=False))
+            descriptors.append(open_dir(descriptors[-1], name, create=False))
         _discard(descriptors[-1], request_id)
     except OSError:
         return
@@ -193,11 +186,11 @@ def refuse_pending(worktree: Path, message: str) -> None:
     try:
         descriptors.append(os.open(worktree, os.O_RDONLY | os.O_DIRECTORY))
         for name in (STATE_DIR, BROKER):
-            descriptors.append(_open_dir(descriptors[-1], name, create=False))
+            descriptors.append(open_dir(descriptors[-1], name, create=False))
         broker = descriptors[-1]
-        requests = _open_dir(broker, REQUESTS, create=False)
+        requests = open_dir(broker, REQUESTS, create=False)
         descriptors.append(requests)
-        results = _open_dir(broker, RESULTS, create=True)
+        results = open_dir(broker, RESULTS, create=True)
         descriptors.append(results)
         for request_id in _queued(requests):
             result = _claim(requests, results, request_id)
@@ -246,16 +239,16 @@ class Broker:
             self._factory, self._targets = self._real_factory()
         root = os.open(self.worktree, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            state = _open_dir(root, STATE_DIR, create=True)
+            state = open_dir(root, STATE_DIR, create=True)
         except OSError as exc:
             raise ToolError(f"{self.worktree / STATE_DIR} is not a directory the broker may use: {exc}") from exc
         finally:
             os.close(root)
         try:
             _replace(state, ".gitignore", IGNORE_ALL.encode())
-            self._broker_fd = _open_dir(state, BROKER, create=True)
-            os.close(_open_dir(self._broker_fd, REQUESTS, create=True))
-            results = _open_dir(self._broker_fd, RESULTS, create=True)
+            self._broker_fd = open_dir(state, BROKER, create=True)
+            os.close(open_dir(self._broker_fd, REQUESTS, create=True))
+            results = open_dir(self._broker_fd, RESULTS, create=True)
             try:
                 for name in os.listdir(results):
                     _discard(results, name)
@@ -285,7 +278,7 @@ class Broker:
         if self._broker_fd is None:
             return
         try:
-            requests = _open_dir(self._broker_fd, REQUESTS, create=False)
+            requests = open_dir(self._broker_fd, REQUESTS, create=False)
         except OSError:
             return
         try:
@@ -311,7 +304,7 @@ class Broker:
 
     def _accept(self, requests: int, request_id: str) -> None:
         try:
-            results = _open_dir(self._broker_fd, RESULTS, create=False)
+            results = open_dir(self._broker_fd, RESULTS, create=False)
         except OSError:
             return
         try:

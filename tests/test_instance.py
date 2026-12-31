@@ -1,4 +1,5 @@
 import http.server
+import os
 import subprocess
 import threading
 
@@ -308,6 +309,107 @@ def test_an_existing_cache_is_neither_created_nor_handed_over(tmp_path, monkeypa
     inst.up(fresh=True)
     assert not [call for call in rt.calls if call[:2] == ["volume", "create"] and call[-1] == inst.spec.cache]
     assert inst.spec.cache not in rt.claimed
+
+
+NESTED = """
+services:
+  db:
+    image: postgres:16
+    volumes: [pgdata:/workspace/pgdata]
+  lod:
+    image: kolibri:web
+    volumes: [lodhome:/workspace/lod/home]
+  app:
+    build: .
+    volumes: [modules:/workspace/packages/app/node_modules]
+    x-agent:
+      state: /workspace/.state
+      cache: //workspace/./tmp/../.cache/
+      worktree_sidecars: [lod]
+volumes:
+  pgdata:
+  lodhome:
+  modules:
+"""
+
+
+def _mounting(tmp_path, monkeypatch, rt, compose):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    worktree = tmp_path / "outer" / "wt"
+    worktree.mkdir(parents=True)
+    spec = instance.make_spec(rt, parse(compose), "app", worktree, "img", host_ports={}, repo="org/repo")
+    return instance.Instance(rt, spec), worktree
+
+
+def _tree(root):
+    return {str(path.relative_to(root)) for path in root.rglob("*")}
+
+
+def _volume_at(path):
+    return f"services:\n  app:\n    build: .\n    volumes: ['data:{path}']\n    x-agent: {{}}\nvolumes:\n  data:\n"
+
+
+def test_missing_mountpoints_in_the_worktree_exist_before_any_container_starts(tmp_path, monkeypatch):
+    rt = _Claiming()
+    inst, worktree = _mounting(tmp_path, monkeypatch, rt, NESTED)
+    seen = []
+    monkeypatch.setattr(rt, "start_sidecar", lambda spec, sidecar, addresses: seen.append(_tree(worktree)))
+    inst.up()
+    assert seen[0] == {
+        ".cache",
+        ".state",
+        "lod",
+        "lod/home",
+        "packages",
+        "packages/app",
+        "packages/app/node_modules",
+    }
+
+
+def test_an_existing_mountpoint_keeps_its_mode_and_contents(tmp_path, monkeypatch):
+    inst, worktree = _mounting(tmp_path, monkeypatch, _Claiming(), _volume_at("/workspace/node_modules"))
+    modules = worktree / "node_modules"
+    modules.mkdir()
+    (modules / "pkg").write_text("kept")
+    modules.chmod(0o500)
+    inst.up()
+    assert modules.stat().st_mode & 0o777 == 0o500
+    assert (modules / "pkg").read_text() == "kept"
+
+
+@pytest.mark.parametrize("path", ["/workspace/../escaped", "/workspace/a/../../escaped", "/workspace-escaped", "/data"])
+def test_a_volume_outside_the_mount_creates_nothing(tmp_path, monkeypatch, path):
+    inst, worktree = _mounting(tmp_path, monkeypatch, _Claiming(), _volume_at(path))
+    inst.up()
+    assert _tree(tmp_path / "outer") == {"wt"}
+
+
+@pytest.mark.parametrize("path", ["/workspace/link", "/workspace/link/deep/er", "/workspace/real/link/deep"])
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_symlink_in_a_mountpoints_path_is_left_to_the_runtime(tmp_path, monkeypatch, path, dangling):
+    rt = _Claiming()
+    inst, worktree = _mounting(tmp_path, monkeypatch, rt, _volume_at(path))
+    outside = tmp_path / "outside"
+    if not dangling:
+        outside.mkdir()
+    link = worktree / path.removeprefix("/workspace/").partition("link")[0] / "link"
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(outside)
+    started = []
+    monkeypatch.setattr(rt, "start_target", lambda spec, addresses: started.append(spec))
+    inst.up()
+    assert started
+    assert link.is_symlink()
+    assert outside.exists() != dangling
+    assert _tree(outside) == set()
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root may write anywhere")
+def test_a_mountpoint_that_cannot_be_created_is_a_tool_error(tmp_path, monkeypatch):
+    inst, worktree = _mounting(tmp_path, monkeypatch, _Claiming(), _volume_at("/workspace/packages/node_modules"))
+    (worktree / "packages").mkdir(mode=0o500)
+    with pytest.raises(ToolError, match="packages/node_modules"):
+        inst.up()
 
 
 class _FailingTarget(_Claiming):

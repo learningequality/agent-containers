@@ -277,6 +277,51 @@ def test_a_worktree_sidecar_serves_the_worktree_and_writes_as_the_invoking_user(
     assert (stat.st_uid, stat.st_gid) == (os.getuid(), os.getgid())
 
 
+MOUNTPOINTS = f"""
+services:
+  lod:
+    image: {runtime.GATEWAY_IMAGE}
+    command: ["sleep", "infinity"]
+    volumes: [lodhome:/workspace/lod/home]
+  app:
+    build: .
+    volumes: [modules:/workspace/packages/app/node_modules]
+    x-agent:
+      state: /workspace/.state
+      cache: /workspace/.cache
+      worktree_sidecars: [lod]
+volumes:
+  lodhome:
+  modules:
+"""
+
+
+def test_missing_mountpoints_in_the_worktree_belong_to_the_invoking_user(rt, test_image, namespace, tmp_path):
+    worktree = tmp_path / "wt"
+    inst = _instance(rt, test_image, namespace, worktree, MOUNTPOINTS, repo="org/repo")
+    inst.up()
+    made = ["packages", "packages/app", "packages/app/node_modules", ".state", ".cache", "lod", "lod/home"]
+    owners = {path: ((worktree / path).stat().st_uid, (worktree / path).stat().st_gid) for path in made}
+    assert owners == dict.fromkeys(made, (os.getuid(), os.getgid()))
+    assert inst.run(["touch", "packages/app/node_modules/in-the-volume"]) == 0
+    assert list((worktree / "packages" / "app" / "node_modules").iterdir()) == []
+
+
+def test_a_symlink_at_a_mountpoint_leaves_its_target_untouched(rt, test_image, namespace, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / "packages").symlink_to(outside)
+    (worktree / ".state").symlink_to(outside)
+    inst = _instance(rt, test_image, namespace, worktree, MOUNTPOINTS, repo="org/repo")
+    try:
+        inst.up()
+    except ToolError as refused_by_older_crun:
+        assert "start app failed" in str(refused_by_older_crun)
+    assert list(outside.iterdir()) == []
+
+
 CACHED = """
 services:
   app:

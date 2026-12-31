@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import errno
 import fcntl
 import hashlib
 import json
 import os
+import posixpath
 import shlex
 import stat
 import subprocess
@@ -25,6 +27,7 @@ from agent_containers.declaration import Build
 from agent_containers.declaration import Declaration
 from agent_containers.declaration import Sidecar
 from agent_containers.declaration import load
+from agent_containers.dirs import make_dirs
 from agent_containers.errors import ToolError
 from agent_containers.images import COMPOSE_FILE
 from agent_containers.images import select
@@ -261,6 +264,7 @@ class Instance:
                 self._enforce_no_egress()
                 return
             self.runtime.remove(self.labels, volumes=False)
+            self._make_mountpoints()
             created = self._ensure_volumes()
             try:
                 for volume, (image, path) in self._claimed_volumes().items():
@@ -381,6 +385,20 @@ class Instance:
     def _exec(self, argv: list[str], *, what: str, **kwargs) -> subprocess.CompletedProcess[str]:
         exec_args = self.runtime.exec_args(self.container, argv, workdir=self.spec.mount, interactive="input" in kwargs)
         return self.runtime.run(exec_args, what=what, check=False, **kwargs)
+
+    def _make_mountpoints(self) -> None:
+        target = self.spec.target
+        shared = [sidecar for sidecar in self.spec.sidecars if self.spec.shares_worktree(sidecar)]
+        paths = [target.state, target.cache, *(v.path for service in (target, *shared) for v in service.volumes)]
+        for path in filter(None, paths):
+            relative = posixpath.relpath(path, self.spec.mount)
+            if relative.split("/")[0] in (".", ".."):
+                continue
+            try:
+                make_dirs(self.spec.worktree, relative)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTDIR, errno.ELOOP):
+                    raise ToolError(f"cannot create the mountpoint {self.spec.worktree / relative}: {exc}") from exc
 
     def _claimed_volumes(self) -> dict[str, tuple[str, str]]:
         claimed = {
