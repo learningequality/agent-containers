@@ -130,19 +130,80 @@ def test_the_client_removes_its_result_once_read(made, tmp_path):
     assert list(_dir(tmp_path, "results").iterdir()) == []
 
 
-def test_the_client_removes_its_result_when_the_broker_goes(made, tmp_path):
+def test_a_closed_broker_ends_a_claimed_request_and_removes_its_result(made, tmp_path):
     broker, instances = made
     pump = threading.Thread(target=lambda: [broker.poll_once() or time.sleep(0.05) for _ in range(10)], daemon=True)
     pump.start()
     threading.Timer(1.0, broker.close).start()
+    err = io.BytesIO()
+    started = time.monotonic()
+
+    try:
+        code = client.request(tmp_path, "run", "web", ["block"], "", out=io.BytesIO(), err=err)
+    finally:
+        instances["web"].killed.set()
+
+    assert (code, time.monotonic() - started < 6) == (EXIT_TOOL_ERROR, True)
+    assert b"stopped responding" in err.getvalue()
+    assert b"agent-containers install" not in err.getvalue()
+    assert list(_dir(tmp_path, "results").iterdir()) == []
+
+
+def test_a_claimed_request_waits_through_a_late_heartbeat(made, tmp_path, monkeypatch):
+    broker, instances = made
+    monkeypatch.setattr(brokers, "HEARTBEAT_INTERVAL", 0.1)
+    monkeypatch.setattr(client, "HEARTBEAT_STALE", 0.3)
+    monkeypatch.setattr(client, "PICKUP_WAIT", 0.3)
+    monkeypatch.setattr(client, "CLAIMED_STALE", 1.5)
+    beat = broker._beat
+    monkeypatch.setattr(broker, "_beat", lambda: None)
+    pump = threading.Thread(target=lambda: [broker.poll_once() or time.sleep(0.05) for _ in range(10)], daemon=True)
+    pump.start()
+    threading.Timer(0.8, lambda: monkeypatch.setattr(broker, "_beat", beat)).start()
+    threading.Timer(3.0, lambda: instances["web"].killed.set()).start()
+
+    assert client.request(tmp_path, "run", "web", ["block"], "", out=io.BytesIO(), err=io.BytesIO()) == 143
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_claimed_request_gives_up_on_a_broker_silent_past_the_limit(made, tmp_path, monkeypatch, missing):
+    broker, instances = made
+    monkeypatch.setattr(client, "CLAIMED_STALE", 1.0)
+    monkeypatch.setattr(broker, "_beat", lambda: None)
+    if missing:
+        _dir(tmp_path, "alive").unlink()
+    pump = threading.Thread(target=lambda: [broker.poll_once() or time.sleep(0.05) for _ in range(10)], daemon=True)
+    pump.start()
+    started = time.monotonic()
 
     try:
         code = client.request(tmp_path, "run", "web", ["block"], "", out=io.BytesIO(), err=io.BytesIO())
     finally:
         instances["web"].killed.set()
 
-    assert code == EXIT_TOOL_ERROR
-    assert list(_dir(tmp_path, "results").iterdir()) == []
+    assert (code, 1.0 < time.monotonic() - started < 5) == (EXIT_TOOL_ERROR, True)
+
+
+def test_a_restarted_broker_ends_a_request_the_last_one_claimed(made, tmp_path):
+    broker, instances = made
+    codes = []
+    sinks = {"out": io.BytesIO(), "err": io.BytesIO()}
+    waiting = threading.Thread(
+        target=lambda: codes.append(client.request(tmp_path, "run", "web", ["block"], "", **sinks)), daemon=True
+    )
+    waiting.start()
+    while "web" not in instances:
+        broker.poll_once()
+        time.sleep(0.05)
+    restarted = brokers.Broker(tmp_path, None, "test", None, factory=FakeInstance, targets=("web",))
+    restarted.start()
+
+    try:
+        waiting.join(5)
+        assert codes == [EXIT_TOOL_ERROR]
+    finally:
+        restarted.close()
+        instances["web"].killed.set()
 
 
 def test_a_starting_broker_removes_every_result_without_following_links(tmp_path):
