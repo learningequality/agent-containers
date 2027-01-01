@@ -55,7 +55,7 @@ For code you don't trust: install its dependencies with `run`, then test it with
 
 ### Sandboxed agents
 
-An agent inside a sandbox (nono, Claude Code's, Codex's) cannot start containers. It runs the same commands; with no runtime usable, they queue in the worktree's `.agent-containers/` and the service runs them, which needs no change to the sandbox. Unanswered within a few seconds, the command names the fix — `agent-containers install`, or `roots add` for a worktree outside every root — and exits 125.
+An agent inside a sandbox (nono, Claude Code's, Codex's) cannot start containers. It runs the same commands; with no runtime usable, they queue in the worktree's `.agent-containers/` and the service runs them, which needs no change to the sandbox. Unanswered within a few seconds, the command names the fix — `agent-containers install`, or `roots add` for a worktree outside every root — and exits 125. Once the service picks a command up, the client gives up, also with 125, if the service stops, restarts or goes silent for 60 seconds.
 
 The service fixes the repo, runtime and namespace, so `--local`, `--repo`, `--runtime`, `--instance`, `--fresh` and `--purge` are refused there. Ctrl-C, SIGTERM or SIGHUP on a queued command kills it in the container.
 
