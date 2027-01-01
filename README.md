@@ -87,7 +87,7 @@ services:
       ports:
         "8000": {env: PUBLIC_PORT}
         "4000-4100": {env: WEBPACK_DEV_PUBLIC_PORT}
-        "gcs:4443": {env: GCS_PUBLIC_PORT}
+        "gcs:4443":
       state: /kolibri
       ready: {path: /, port: 8000, timeout: 900}
 ```
@@ -96,14 +96,14 @@ services:
 |---|---|
 | `commands` | Named commands for your `AGENTS.md`; `serve` is reserved. Any command may run. |
 | `hosts` | The only hosts the target reaches, on ports 80 and 443. `*.example.org` matches subdomains only. |
-| `ports` | Container ports published on `127.0.0.1`. The target gets each one's host port in `env`; a range gets consecutive host ports and the first one. `sidecar:port` publishes a sidecar's port. |
+| `ports` | Container ports published on `127.0.0.1`. With `{env: VAR}`, the target gets the host port in `VAR`; a range gets consecutive host ports and the first one. `sidecar:port` publishes a sidecar's port. |
 | `state` | A container path kept in a volume across restarts until `stop --purge`. |
 | `cache` | A container path in one volume shared by every instance of this repo's target. Nothing the tool does removes it: `status` prints its name while the target runs; stop, then `podman volume rm <name>`. |
 | `worktree_sidecars` | Sidecars that get the worktree, git dirs, user and working directory the target gets. |
 | `ready` | When `serve` is up: `path` and `port` answering below 500, or `command` exiting 0; within `timeout` seconds. |
 | `devices` | `[kvm]` mounts `/dev/kvm` on Linux. |
 
-The tool sets mounts, privileges, networks and published ports itself and ignores the compose fields that would set them. Install and first-run setup belong in your image's entrypoint, which must end in `exec "$@"`. The worktree is mounted at the target's `working_dir`, else `/workspace`, so dependencies your image installed under that path are hidden: install them elsewhere or at entrypoint time.
+The tool sets mounts, privileges, networks and published ports itself and ignores the compose fields that would set them. Install and first-run setup belong in your image's entrypoint, which must end in `exec "$@"`. A sidecar's `entrypoint` replaces its image's, so a sidecar can share a target's image without its setup; a target's `entrypoint` is ignored. The worktree is mounted at the target's `working_dir`, else `/workspace`, so dependencies your image installed under that path are hidden: install them elsewhere or at entrypoint time.
 
 ## Generic target
 

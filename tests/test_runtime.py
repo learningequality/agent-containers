@@ -332,6 +332,38 @@ def test_a_plain_sidecar_gets_neither_the_worktree_nor_the_invoking_user(tmp_pat
     assert not {"--userns=keep-id", "--workdir", "--cap-drop=ALL"} & set(db)
 
 
+@pytest.mark.parametrize("name", ["podman", "docker"])
+@pytest.mark.parametrize(
+    ("declared", "flag", "arguments"),
+    [
+        (None, [], ["kolibri", "start"]),
+        ("[sh, -c, 'exec \"$@\"', sh]", ["sh"], ["-c", 'exec "$@"', "sh", "kolibri", "start"]),
+        ("[]", [""], ["kolibri", "start"]),
+    ],
+)
+def test_a_sidecars_entrypoint_replaces_its_images(tmp_path, name, declared, flag, arguments):
+    entrypoint = f"    entrypoint: {declared}\n" if declared else ""
+    compose = WORKTREE_SIDECAR.replace(
+        "    command: kolibri start --port 8081\n", f"{entrypoint}    command: kolibri start\n"
+    )
+    rt = runtime.Runtime(name)
+    rt._rootless = False
+    spec = _worktree_spec(tmp_path, compose=compose)
+    argv = rt.sidecar_args(spec, _sidecar(spec, "lod"), _addresses(spec))
+    image = argv.index("ghcr.io/learningequality/kolibri/web:default")
+    assert _values(argv[:image], "--entrypoint") == flag
+    assert argv[image + 1 :] == arguments
+
+
+def test_a_port_without_env_is_forwarded_and_sets_no_variable(tmp_path):
+    compose = WORKTREE_SIDECAR.replace("{env: LOD_PUBLIC_PORT}", "")
+    spec = _worktree_spec(tmp_path, compose=compose)
+    addresses = _addresses(spec)
+    argv = runtime.Runtime("podman").gateway_args(spec, addresses)
+    assert _values(argv, "--forward") == [f"30000:{addresses.services['lod']}:8081"]
+    assert spec.port_environment() == {}
+
+
 def test_a_worktree_sidecars_port_is_forwarded_to_it(tmp_path):
     spec = _worktree_spec(tmp_path)
     addresses = _addresses(spec)

@@ -277,6 +277,32 @@ def test_a_worktree_sidecar_serves_the_worktree_and_writes_as_the_invoking_user(
     assert (stat.st_uid, stat.st_gid) == (os.getuid(), os.getgid())
 
 
+@pytest.mark.parametrize(
+    ("entrypoint", "command"),
+    [
+        ("""[sh, -c, 'printf "%s\\n" "$@" > /tmp/got; exec sleep infinity', sh, one]""", "[two, 'three four']"),
+        ("[]", """[sh, -c, 'printf "one\\ntwo\\nthree four\\n" > /tmp/got; exec sleep infinity']"""),
+    ],
+)
+def test_a_sidecars_entrypoint_runs_in_place_of_its_images(rt, test_image, namespace, tmp_path, entrypoint, command):
+    compose = f"""
+services:
+  lod:
+    image: {test_image}
+    entrypoint: {entrypoint}
+    command: {command}
+    healthcheck: {{test: [CMD-SHELL, test -s /tmp/got], interval: 1s, retries: 30}}
+  app:
+    build: .
+    x-agent: {{}}
+"""
+    inst = _instance(rt, test_image, namespace, tmp_path / "wt", compose)
+    inst.up()
+    lod = inst.spec.names.container("lod")
+    assert rt.run(["exec", lod, "cat", "/tmp/got"], what="read").stdout == "one\ntwo\nthree four\n"
+    assert rt.run(["exec", lod, "test", "-e", "/tmp/installed"], what="probe", check=False).returncode == 1
+
+
 MOUNTPOINTS = f"""
 services:
   lod:

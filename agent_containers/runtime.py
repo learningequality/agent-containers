@@ -151,7 +151,7 @@ class Spec:
         return sidecar.name in self.target.worktree_sidecars
 
     def port_environment(self) -> dict[str, str]:
-        return {port.env: str(self.host_ports[port.key]) for port in self.target.ports}
+        return {port.env: str(self.host_ports[port.key]) for port in self.target.ports if port.env}
 
     def environment(self, proxy_ip: str) -> dict[str, str]:
         proxy = f"http://{proxy_ip}:{PROXY_PORT}"
@@ -480,6 +480,11 @@ class Runtime:
         return ["--init", "--cap-drop=ALL", *self.user_args(), *volumes, "--workdir", spec.mount]
 
     def sidecar_args(self, spec: Spec, sidecar: Sidecar, addresses: Addresses) -> list[str]:
+        override, arguments = [], ()
+        if sidecar.entrypoint is not None:
+            # Docker's --entrypoint takes only the executable; "" clears the image's.
+            executable, *arguments = sidecar.entrypoint or ("",)
+            override = ["--entrypoint", executable]
         return [
             "run",
             "-d",
@@ -499,7 +504,9 @@ class Runtime:
             *flags("--env", sidecar.environment),
             *[item for v in sidecar.volumes for item in ("--volume", f"{spec.names.volume(v.name)}:{v.path}")],
             *_health_flags(sidecar),
+            *override,
             qualified(sidecar.image),
+            *arguments,
             *sidecar.command,
         ]
 

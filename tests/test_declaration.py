@@ -106,6 +106,28 @@ services:
 
 
 @pytest.mark.parametrize(
+    ("declared", "entrypoint"),
+    [
+        ("", None),
+        ("entrypoint:", None),
+        ("entrypoint: lod-entrypoint --port 8081", ("lod-entrypoint", "--port", "8081")),
+        ("entrypoint: [sh, -c, 'echo a b']", ("sh", "-c", "echo a b")),
+        ("entrypoint: []", ()),
+        ("entrypoint: ''", ()),
+    ],
+)
+def test_a_sidecar_entrypoint_is_normalised_and_absent_means_the_images(declared, entrypoint):
+    declaration = parse(f"services:\n  lod:\n    image: x\n    {declared}\n")
+    assert declaration.sidecars["lod"].entrypoint == entrypoint
+
+
+@pytest.mark.parametrize("value", ["", "{}", "{env: }"])
+def test_a_port_needs_no_env(value):
+    declaration = parse(f"services:\n  app:\n    build: .\n    x-agent:\n      ports:\n        '8000': {value}\n")
+    assert declaration.targets["app"].ports == (Port(8000, 8000),)
+
+
+@pytest.mark.parametrize(
     ("text", "named"),
     [
         ("services: [unclosed", "malformed"),
@@ -119,6 +141,13 @@ services:
         ("services:\n  db:\n    image: x\n    environment: 5\n", "'db': environment"),
         ("services:\n  db:\n    image: x\n    volumes: 5\n", "'db': volumes"),
         ("services:\n  db:\n    image: x\n    command: 5\n", "'db': command"),
+        ("services:\n  db:\n    image: x\n    entrypoint: 5\n", "'db': entrypoint"),
+        (
+            "services:\n  app:\n    build: .\n    x-agent:\n      ports: {'8000': {evn: P}}\n",
+            "port '8000' has unknown keys evn (",
+        ),
+        ("services:\n  app:\n    build: .\n    x-agent:\n      ports: {'8000': P}\n", "port '8000' is not a mapping"),
+        ("services:\n  app:\n    build: .\n    x-agent:\n      ports: {'8000': {env: ''}}\n", "env ''"),
         ("services:\n  app:\n    build: .\n    x-agent:\n      commands: [make test]\n", "'app': commands"),
         ("services:\n  app:\n    build: .\n    x-agent:\n      ports: [8000]\n", "'app': ports"),
         ("services:\n  app:\n    build: .\n    x-agent:\n      hosts: 5\n", "'app': hosts"),

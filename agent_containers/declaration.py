@@ -16,6 +16,7 @@ SERVE = "serve"
 PROXY_PORT = 3128
 X_AGENT_KEYS = frozenset({"commands", "hosts", "ports", "state", "cache", "ready", "devices", "worktree_sidecars"})
 READY_KEYS = frozenset({"timeout", "path", "port", "command"})
+PORT_KEYS = frozenset({"env"})
 
 _HOST_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -33,7 +34,7 @@ class Build:
 class Port:
     start: int
     end: int
-    env: str
+    env: str | None = None
     service: str = ""
 
     def __post_init__(self) -> None:
@@ -41,7 +42,7 @@ class Port:
             raise ValueError(f"port range {self.start}-{self.end} is not within 1-65535 in order")
         if self.covers(PROXY_PORT):
             raise ValueError(f"port {PROXY_PORT} is the gateway's proxy; declare another port")
-        if not _ENV_NAME.match(self.env):
+        if self.env is not None and not _ENV_NAME.match(self.env):
             raise ValueError(f"port {self.start}: env {self.env!r} is not a variable name")
 
     @property
@@ -138,6 +139,7 @@ class Sidecar:
     name: str
     image: str
     environment: dict[str, str] = field(default_factory=dict)
+    entrypoint: tuple[str, ...] | None = None
     command: tuple[str, ...] = ()
     healthcheck: Healthcheck | None = None
     volumes: tuple[Volume, ...] = ()
@@ -284,10 +286,12 @@ def _known_keys(where: str, value: Any, known: frozenset[str]) -> None:
 
 def _sidecar(name: str, service: dict[str, Any], named: set[str]) -> Sidecar:
     where = f"service {name!r}"
+    entrypoint = service.get("entrypoint")
     return Sidecar(
         name=name,
         image=str(service.get("image") or ""),
         environment=_environment(f"{where}: environment", service.get("environment")),
+        entrypoint=None if entrypoint is None else _command(f"{where}: entrypoint", entrypoint),
         command=_command(f"{where}: command", service.get("command")),
         healthcheck=_healthcheck(f"{where}: healthcheck", service.get("healthcheck")),
         volumes=_volumes(f"{where}: volumes", service.get("volumes"), named),
@@ -356,9 +360,9 @@ def _port(key: str, value: Any) -> Port:
     start, sep, end = span.partition("-")
     if not (start.isdigit() and (not sep or end.isdigit())) or (named and not service):
         raise ValueError(f"port {key!r} is neither a port nor a range")
-    if not isinstance(value, dict) or "env" not in value:
-        raise ValueError(f"port {key!r} needs {{env: VAR}}")
-    return Port(int(start), int(end or start), str(value["env"]), service)
+    _known_keys(f"port {key!r}", value, PORT_KEYS)
+    env = (value or {}).get("env")
+    return Port(int(start), int(end or start), None if env is None else str(env), service)
 
 
 def _check_host(host: str) -> None:
